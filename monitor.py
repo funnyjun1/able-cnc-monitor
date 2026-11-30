@@ -611,14 +611,19 @@ def _filter_by_date(articles: list[dict]) -> list[dict]:
     """수집 윈도우 내 기사만 남긴다. 가이드 기준: 전일 09:00 KST ~ 현재."""
     from email.utils import parsedate_to_datetime
 
-    # 수집 윈도우 시작: 전일 09:00 KST (월요일이면 금요일 09:00)
     now_kst = datetime.datetime.now(datetime.timezone(datetime.timedelta(hours=9)))
     search_days = int(os.environ.get("SEARCH_DAYS", "1"))
 
     if search_days == 1:
-        # 전일 09:00 KST
-        window_start = (now_kst - datetime.timedelta(days=1)).replace(
-            hour=9, minute=0, second=0, microsecond=0)
+        # 월요일(0)이면 금요일 09:00부터 (주말 포함 3일치)
+        if now_kst.weekday() == 0:  # 월요일
+            window_start = (now_kst - datetime.timedelta(days=3)).replace(
+                hour=9, minute=0, second=0, microsecond=0)
+            print("[수집] 월요일 → 금요일 09:00부터 3일치 수집")
+        else:
+            # 전일 09:00 KST
+            window_start = (now_kst - datetime.timedelta(days=1)).replace(
+                hour=9, minute=0, second=0, microsecond=0)
     else:
         # N일 전 09:00 KST
         window_start = (now_kst - datetime.timedelta(days=search_days)).replace(
@@ -805,7 +810,7 @@ def group_similar_articles(categorized: dict) -> dict:
             for j, b in enumerate(articles):
                 if j in used:
                     continue
-                if _is_similar(a["title"], b["title"]):
+                if _is_similar(a, b):
                     group.append(b)
                     used.add(j)
             group.sort(key=lambda x: x.get("tier_score", 1), reverse=True)
@@ -816,7 +821,12 @@ def group_similar_articles(categorized: dict) -> dict:
     return grouped
 
 
-def _is_similar(title_a: str, title_b: str) -> bool:
+def _is_similar(a: dict, b: dict) -> bool:
+    """제목+요약 기반 유사도 판정. 보도자료 기반 중복 기사 제거 강화."""
+    title_a, title_b = a.get("title", ""), b.get("title", "")
+    summary_a, summary_b = a.get("summary", ""), b.get("summary", "")
+
+    # 제목 유사도
     words_a = set(re.findall(r"[가-힣]+", title_a))
     words_b = set(re.findall(r"[가-힣]+", title_b))
     if not words_a or not words_b:
@@ -825,15 +835,27 @@ def _is_similar(title_a: str, title_b: str) -> bool:
     min_len = min(len(words_a), len(words_b))
     if min_len == 0:
         return False
-    # 1. 기존 60% 한글 단어 겹침
-    if overlap / min_len >= 0.6:
+
+    # 1. 제목 50% 이상 겹침 → 유사
+    if overlap / min_len >= 0.5:
         return True
-    # 2. 핵심 고유명사(2글자 이상) 겹침이 3개 이상이면 유사
+
+    # 2. 핵심 고유명사(2글자 이상) 겹침 3개 이상 → 유사
     long_a = {w for w in words_a if len(w) >= 2}
     long_b = {w for w in words_b if len(w) >= 2}
-    long_overlap = long_a & long_b
-    if len(long_overlap) >= 3:
+    if len(long_a & long_b) >= 3:
         return True
+
+    # 3. 요약(summary) 50% 이상 겹침 → 유사 (보도자료 중복 대응)
+    if summary_a and summary_b:
+        sw_a = set(re.findall(r"[가-힣]+", summary_a))
+        sw_b = set(re.findall(r"[가-힣]+", summary_b))
+        if sw_a and sw_b:
+            s_overlap = len(sw_a & sw_b)
+            s_min = min(len(sw_a), len(sw_b))
+            if s_min > 0 and s_overlap / s_min >= 0.5:
+                return True
+
     return False
 
 
