@@ -27,6 +27,9 @@ jobs:
         with:
           python-version: '3.12'
 
+      - name: 의존성 설치
+        run: pip install openpyxl
+
       - name: 모니터링 실행
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}

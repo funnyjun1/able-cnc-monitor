@@ -860,6 +860,97 @@ def _is_similar(a: dict, b: dict) -> bool:
 
 
 # ═══════════════════════════════════════════
+# 2.6단계: 자사 기사 엑셀 생성
+# ═══════════════════════════════════════════
+
+def _generate_company_xlsx(articles: list[dict], today: str) -> str:
+    """자사 기사(배포+언급)를 엑셀 파일로 생성한다."""
+    try:
+        import openpyxl
+        from openpyxl.styles import Font, Alignment, PatternFill, Border, Side
+    except ImportError:
+        print("[엑셀] openpyxl 미설치 → pip install openpyxl")
+        return None
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "자사 기사"
+
+    # 스타일
+    header_font = Font(name="맑은 고딕", bold=True, size=11)
+    header_fill = PatternFill(start_color="E8730C", end_color="E8730C", fill_type="solid")
+    header_font_white = Font(name="맑은 고딕", bold=True, size=11, color="FFFFFF")
+    cell_font = Font(name="맑은 고딕", size=11)
+    thin_border = Border(
+        left=Side(style="thin"), right=Side(style="thin"),
+        top=Side(style="thin"), bottom=Side(style="thin"),
+    )
+
+    # 타이틀
+    ws.merge_cells("A1:G1")
+    ws["A1"] = f"에이블씨엔씨 자사 기사 — {today}"
+    ws["A1"].font = Font(name="맑은 고딕", bold=True, size=14)
+
+    # 헤더 (참조 엑셀 형식)
+    headers = ["구분", "매체", "기사 제목", "발행일시", "검색 키워드", "감성", "URL"]
+    ws.append([])  # 빈 행
+    for col, h in enumerate(headers, 1):
+        cell = ws.cell(row=3, column=col, value=h)
+        cell.font = header_font_white
+        cell.fill = header_fill
+        cell.alignment = Alignment(horizontal="center")
+        cell.border = thin_border
+
+    # 열 너비
+    ws.column_dimensions["A"].width = 10   # 구분
+    ws.column_dimensions["B"].width = 18   # 매체
+    ws.column_dimensions["C"].width = 60   # 기사 제목
+    ws.column_dimensions["D"].width = 18   # 발행일시
+    ws.column_dimensions["E"].width = 14   # 검색 키워드
+    ws.column_dimensions["F"].width = 8    # 감성
+    ws.column_dimensions["G"].width = 50   # URL
+
+    # 데이터
+    for a in articles:
+        # 발행일시 파싱
+        pub_str = ""
+        pub_date = a.get("pub_date", "")
+        if pub_date:
+            try:
+                from email.utils import parsedate_to_datetime
+                dt = parsedate_to_datetime(pub_date)
+                pub_str = dt.strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                pub_str = pub_date
+
+        # 구분 (배포/언급)
+        cat = a.get("_category", "배포")
+
+        row = [
+            cat,
+            a.get("source", ""),
+            a.get("title", ""),
+            pub_str,
+            a.get("search_keyword", ""),
+            a.get("sentiment", "중립"),
+            a.get("link", ""),
+        ]
+        ws.append(row)
+        # 스타일 적용
+        for col in range(1, len(row) + 1):
+            cell = ws.cell(row=ws.max_row, column=col)
+            cell.font = cell_font
+            cell.border = thin_border
+            if col == 7:  # URL
+                cell.font = Font(name="맑은 고딕", size=11, color="0563C1", underline="single")
+
+    filepath = f"/tmp/자사기사_{today}.xlsx"
+    wb.save(filepath)
+    print(f"[엑셀] 자사 기사 {len(articles)}건 → {filepath}")
+    return filepath
+
+
+# ═══════════════════════════════════════════
 # 3단계: 발송
 # ═══════════════════════════════════════════
 
@@ -884,7 +975,17 @@ def send_report(categorized: dict, grouped: dict) -> bool:
     detail = ", ".join(parts) if parts else "기사 없음"
     subject = f"[에이블씨엔씨] 뉴스 모니터링 — {today} ({weekday}) | {detail}"
 
-    success = _send_email(html, subject)
+    # 자사 기사 엑셀 생성 (배포+언급) — 구분 태그 추가
+    for a in categorized.get("자사배포", []):
+        a["_category"] = "배포"
+    for a in categorized.get("자사언급", []):
+        a["_category"] = "언급"
+    company_articles = categorized.get("자사배포", []) + categorized.get("자사언급", [])
+    xlsx_path = None
+    if company_articles:
+        xlsx_path = _generate_company_xlsx(company_articles, today)
+
+    success = _send_email(html, subject, xlsx_path)
 
     if GDRIVE_SERVICE_ACCOUNT and GDRIVE_FOLDER_ID:
         _upload_to_drive(html, f"데일리모니터링_{today}_통합.html")
@@ -1263,7 +1364,7 @@ PR 대행사 대표가 CEO에게 아침 보고하는 Today Summary를 아래 형
         print(f"[요약] 오류: {e}")
         return ""
 
-def _send_email(html: str, subject: str) -> bool:
+def _send_email(html: str, subject: str, attachment_path: str = None) -> bool:
     """Gmail API(REST)로 이메일을 발송한다. SMTP는 GitHub Actions에서 차단됨."""
     import base64
 
@@ -1276,6 +1377,8 @@ def _send_email(html: str, subject: str) -> bool:
         return False
 
     print(f"[발송] HTML 크기: {len(html.encode('utf-8')):,} bytes")
+    if attachment_path:
+        print(f"[발송] 첨부: {attachment_path}")
 
     # 복수 수신자 지원 (쉼표 구분)
     recipients = [addr.strip() for addr in EMAIL_TO.split(",") if addr.strip()]
@@ -1283,21 +1386,50 @@ def _send_email(html: str, subject: str) -> bool:
     # 방법 1: Gmail API (OAuth refresh token)
     if gmail_token and gmail_client_id and gmail_client_secret:
         return _send_via_gmail_api(html, subject, recipients, gmail_token,
-                                    gmail_client_id, gmail_client_secret)
+                                    gmail_client_id, gmail_client_secret, attachment_path)
 
     # 방법 2: SMTP 폴백 (로컬 환경용)
     if EMAIL_PASSWORD:
-        return _send_via_smtp(html, subject, recipients)
+        return _send_via_smtp(html, subject, recipients, attachment_path)
 
     print("[발송] 발송 수단 없음 (GMAIL_REFRESH_TOKEN 또는 EMAIL_PASSWORD 필요)")
     return False
 
 
-def _send_via_gmail_api(html, subject, recipients, refresh_token, client_id, client_secret):
+def _build_mime_message(html, subject, recipients, attachment_path=None):
+    """MIME 메시지를 생성한다. 첨부 파일이 있으면 mixed로."""
+    import base64
+    from email.mime.base import MIMEBase
+    from email import encoders
+
+    if attachment_path and os.path.exists(attachment_path):
+        msg = MIMEMultipart("mixed")
+        msg["Subject"] = subject
+        msg["From"] = EMAIL_FROM
+        msg["To"] = ", ".join(recipients)
+        msg.attach(MIMEText(html, "html", "utf-8"))
+        # 엑셀 첨부
+        with open(attachment_path, "rb") as f:
+            part = MIMEBase("application", "vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+            part.set_payload(f.read())
+        encoders.encode_base64(part)
+        filename = os.path.basename(attachment_path)
+        part.add_header("Content-Disposition", f"attachment; filename=\"{filename}\"")
+        msg.attach(part)
+        print(f"[발송] 엑셀 첨부: {filename}")
+    else:
+        msg = MIMEMultipart("alternative")
+        msg["Subject"] = subject
+        msg["From"] = EMAIL_FROM
+        msg["To"] = ", ".join(recipients)
+        msg.attach(MIMEText(html, "html", "utf-8"))
+    return msg
+
+
+def _send_via_gmail_api(html, subject, recipients, refresh_token, client_id, client_secret, attachment_path=None):
     """Gmail API REST로 이메일을 발송한다."""
     import base64
 
-    # 1. refresh token으로 access token 획득
     token_data = urllib.parse.urlencode({
         "grant_type": "refresh_token",
         "refresh_token": refresh_token,
@@ -1316,16 +1448,9 @@ def _send_via_gmail_api(html, subject, recipients, refresh_token, client_id, cli
         print(f"[발송] Gmail API 토큰 오류: {e}")
         return False
 
-    # 2. MIME 메시지 생성
-    msg = MIMEMultipart("alternative")
-    msg["Subject"] = subject
-    msg["From"] = EMAIL_FROM
-    msg["To"] = ", ".join(recipients)
-    msg.attach(MIMEText(html, "html", "utf-8"))
-
+    msg = _build_mime_message(html, subject, recipients, attachment_path)
     raw_msg = base64.urlsafe_b64encode(msg.as_bytes()).decode("utf-8")
 
-    # 3. Gmail API로 발송
     try:
         send_data = json.dumps({"raw": raw_msg}).encode("utf-8")
         req = urllib.request.Request(
@@ -1344,15 +1469,11 @@ def _send_via_gmail_api(html, subject, recipients, refresh_token, client_id, cli
         return False
 
 
-def _send_via_smtp(html, subject, recipients):
+def _send_via_smtp(html, subject, recipients, attachment_path=None):
     """SMTP로 이메일을 발송한다 (로컬 환경 폴백)."""
     for attempt in range(3):
         try:
-            msg = MIMEMultipart("alternative")
-            msg["Subject"] = subject
-            msg["From"] = EMAIL_FROM
-            msg["To"] = ", ".join(recipients)
-            msg.attach(MIMEText(html, "html", "utf-8"))
+            msg = _build_mime_message(html, subject, recipients, attachment_path)
             with smtplib.SMTP_SSL("smtp.gmail.com", 465, timeout=30) as server:
                 server.login(EMAIL_FROM, EMAIL_PASSWORD)
                 server.send_message(msg)
