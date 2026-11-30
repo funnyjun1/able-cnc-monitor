@@ -1,0 +1,66 @@
+name: 11월 자사 기사 수집
+
+on:
+  workflow_dispatch:
+
+jobs:
+  scrape:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: 패키지 설치
+        run: pip install openpyxl
+      - name: 수집 실행
+        env:
+          NAVER_CLIENT_ID: ${{ secrets.NAVER_CLIENT_ID }}
+          NAVER_CLIENT_SECRET: ${{ secrets.NAVER_CLIENT_SECRET }}
+        run: python scrape_company_nov.py
+      - name: 엑셀 파일 업로드
+        uses: actions/upload-artifact@v4
+        with:
+          name: company-articles-nov
+          path: 에이블씨엔씨_자사기사_2026년11월.xlsx
+          retention-days: 30
+      - name: 이메일 발송
+        env:
+          EMAIL_FROM: ${{ secrets.EMAIL_FROM }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_TO: ${{ secrets.EMAIL_TO }}
+        run: |
+          python3 -c "
+          import smtplib, os
+          from email.mime.multipart import MIMEMultipart
+          from email.mime.text import MIMEText
+          from email.mime.base import MIMEBase
+          from email import encoders
+
+          xlsx = '에이블씨엔씨_자사기사_2026년11월.xlsx'
+          if not os.path.exists(xlsx):
+              print('엑셀 파일 없음')
+              exit(0)
+
+          msg = MIMEMultipart()
+          msg['From'] = os.environ['EMAIL_FROM']
+          recipients = [a.strip() for a in os.environ['EMAIL_TO'].split(',') if a.strip()]
+          msg['To'] = ', '.join(recipients)
+          msg['Subject'] = '[에이블씨엔씨] 2026년 11월 자사 기사 모음'
+
+          body = '에이블씨엔씨 2026년 11월 자사 기사를 정리한 엑셀 파일입니다.'
+          msg.attach(MIMEText(body, 'plain', 'utf-8'))
+
+          with open(xlsx, 'rb') as f:
+              part = MIMEBase('application', 'vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+              part.set_payload(f.read())
+              encoders.encode_base64(part)
+              part.add_header('Content-Disposition', f'attachment; filename=\"{xlsx}\"')
+              msg.attach(part)
+
+          with smtplib.SMTP_SSL('smtp.gmail.com', 465) as s:
+              s.login(os.environ['EMAIL_FROM'], os.environ['EMAIL_PASSWORD'])
+              s.sendmail(os.environ['EMAIL_FROM'], recipients, msg.as_string())
+          print(f'발송 완료: {len(recipients)}명')
+          "
