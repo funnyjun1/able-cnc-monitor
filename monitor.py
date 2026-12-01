@@ -1298,13 +1298,36 @@ def _load_history() -> set:
     except Exception:
         return set()
 
+def _already_sent_today() -> bool:
+    """오늘(KST) 이미 발송했으면 True → 중복 실행 방지"""
+    if not os.path.exists(HISTORY_FILE):
+        return False
+    try:
+        with open(HISTORY_FILE, "r") as f:
+            data = json.load(f)
+        last = data.get("updated", "")
+        if not last:
+            return False
+        # KST 기준 오늘 날짜와 비교
+        kst = datetime.timezone(datetime.timedelta(hours=9))
+        today_kst = datetime.datetime.now(kst).strftime("%Y-%m-%d")
+        # updated 필드에서 날짜 추출 (형식: 2026-11-30 15:23:10.123456)
+        last_date = last[:10]
+        if last_date == today_kst:
+            return True
+        return False
+    except Exception:
+        return False
+
 def _save_history(articles: list[dict]):
     history = _load_history()
     for a in articles:
         history.add(_article_hash(a["title"]))
     hashes = list(history)[-2000:]
+    kst = datetime.timezone(datetime.timedelta(hours=9))
+    now_kst = datetime.datetime.now(kst).strftime("%Y-%m-%d %H:%M:%S")
     with open(HISTORY_FILE, "w") as f:
-        json.dump({"hashes": hashes, "updated": str(datetime.datetime.now())}, f)
+        json.dump({"hashes": hashes, "updated": now_kst}, f)
 
 def _call_claude(prompt: str) -> str:
     url = "https://api.anthropic.com/v1/messages"
@@ -1491,6 +1514,15 @@ def _send_via_smtp(html, subject, recipients, attachment_path=None):
 if __name__ == "__main__":
     print("=" * 60)
     print(f"에이블씨엔씨 뉴스 모니터링 v3 시작: {datetime.datetime.now()}")
+
+    # 중복 실행 방지: 오늘(KST) 이미 발송했으면 스킵
+    # workflow_dispatch (수동 실행)에서는 강제 실행
+    is_manual = os.environ.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
+    if not is_manual and _already_sent_today():
+        print("[스킵] 오늘(KST) 이미 발송 완료 — 중복 실행 방지")
+        print("=" * 60)
+        sys.exit(0)
+
     kw_total = len(COMPANY_KEYWORDS) + len(COMPETITOR_MAJOR_KEYWORDS) + len(COMPETITOR_INDIE_KEYWORDS) + len(INDUSTRY_KEYWORDS)
     print(f"키워드: 자사 {len(COMPANY_KEYWORDS)} + 메이저 {len(COMPETITOR_MAJOR_KEYWORDS)} + 인디 {len(COMPETITOR_INDIE_KEYWORDS)} + 업계 {len(INDUSTRY_KEYWORDS)} = {kw_total}개")
     print("=" * 60)
