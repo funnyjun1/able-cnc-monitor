@@ -2,8 +2,8 @@ name: 에이블씨엔씨 뉴스 모니터링
 
 on:
   schedule:
-    # 평일 오전 7:00 KST (= UTC 22:00 전일) → GitHub Actions 지연 대비 2시간 여유
-    - cron: '0 22 * * 0-4'
+    # 평일 오전 9:10 KST (= UTC 0:10) — 백업 예약작업(09:25)이 미실행 시 보완
+    - cron: '10 0 * * 1-5'
   workflow_dispatch:
     inputs:
       search_days:

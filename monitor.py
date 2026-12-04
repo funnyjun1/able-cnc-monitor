@@ -955,8 +955,11 @@ def _generate_company_xlsx(articles: list[dict], today: str) -> str:
 # ═══════════════════════════════════════════
 
 def send_report(categorized: dict, grouped: dict) -> bool:
-    today = datetime.date.today().strftime("%Y-%m-%d")
-    weekday = ["월", "화", "수", "목", "금", "토", "일"][datetime.date.today().weekday()]
+    # KST 기준 날짜 사용 (GitHub Actions는 UTC라서 09:00 이전 실행 시 날짜 차이 발생)
+    kst_tz = datetime.timezone(datetime.timedelta(hours=9))
+    now_kst = datetime.datetime.now(kst_tz)
+    today = now_kst.strftime("%Y-%m-%d")
+    weekday = ["월", "화", "수", "목", "금", "토", "일"][now_kst.weekday()]
     total = sum(len(v) for v in categorized.values())
 
     summary_text = _generate_summary(categorized) if total > 0 else ""
