@@ -962,7 +962,8 @@ def send_report(categorized: dict, grouped: dict) -> bool:
     weekday = ["월", "화", "수", "목", "금", "토", "일"][now_kst.weekday()]
     total = sum(len(v) for v in categorized.values())
 
-    summary_text = _generate_summary(categorized) if total > 0 else ""
+    # Summary는 본문에 실제 표시되는 기사(grouped)를 기준으로 생성
+    summary_text = _generate_summary(grouped) if total > 0 else ""
     html = _build_html(today, weekday, total, summary_text, grouped, categorized)
 
     parts = []
@@ -1117,8 +1118,7 @@ def _build_html(today, weekday, total, summary_text, grouped, categorized):
     html += f"""<tr><td style="padding:16px 0 0 0;">
 <table width="100%" cellpadding="0" cellspacing="0" border="0" style="border-top:1px solid #E5DACB;">
 <tr><td align="center" style="padding:12px 15px;font-size:8pt;color:#857B6F;font-family:'Malgun Gothic','맑은 고딕',sans-serif;">
-Monitoring by <b style="color:#2B2620;">프라우드컴(주)</b> · Copyright 2026 Proudcomm<br>
-<span style="font-size:8pt;color:#aaa;">네이버 뉴스 API | Claude AI 분류 | v3</span>
+Monitoring by <b style="color:#2B2620;">프라우드컴(주)</b> · Copyright 2026 Proudcomm
 </td></tr></table></td></tr>
 
 </table></td></tr></table></body></html>"""
