@@ -735,7 +735,7 @@ def _classify_batch(batch: list[dict]) -> dict:
 
     article_text = ""
     for i, a in enumerate(batch, 1):
-        desc = a.get("description", "")[:80]
+        desc = a.get("description", "")[:200]
         article_text += f"[{i}] {a['title']} | 매체: {a['source']} | 검색어: {a['search_keyword']}"
         if desc:
             article_text += f" | {desc}"
@@ -754,11 +754,13 @@ def _classify_batch(batch: list[dict]) -> dict:
 - **업계**: 복수 브랜드 나열 기사, K뷰티·화장품·유통·플랫폼 기사
 - **제외**: 화장품과 무관, 패션 맥락의 미샤, 동명이인, 단순 광고
 
-**규칙:**
-- 단일 브랜드 중심 기사만 경쟁사로 분류
-- 복수 브랜드 나열 → 무조건 업계
-- 곁다리 언급 → 제외
+**규칙 (우선순위 순):**
+1. 제목·본문에 에이블씨엔씨·미샤(MISSHA)·어퓨·초공진·셀라피가 **한 번이라도** 등장하면 → 자사배포 또는 자사언급 (다른 브랜드가 함께 나열되어도 반드시 자사로 분류. 자사가 주요 소재면 자사배포, 짧게 거론이면 자사언급)
+2. 위 자사 키워드가 전혀 없는 기사에서, 단일 브랜드 중심이면 → 경쟁사메이저 또는 경쟁사인디
+3. 위 자사 키워드가 전혀 없고, 복수 브랜드 나열이면 → 업계
+4. 곁다리 언급 → 제외
 - 애경산업·루나·에이지투웨니스는 반드시 경쟁사메이저로 분류 (인디 아님)
+- 검색어(search_keyword)에 얽매이지 말고, 제목과 본문 내용을 기준으로 판단할 것
 
 JSON 배열로만 응답:
 [{{"index":1,"category":"자사배포","sentiment":"긍정","summary":"한줄요약"}}]"""
@@ -775,6 +777,10 @@ JSON 배열로만 응답:
             "경쟁사메이저": [], "경쟁사인디": [],
             "업계": [],
         }
+        # 자사 키워드 셋 (소문자 비교용 포함)
+        company_kw_check = set(COMPANY_KEYWORDS)
+        fashion_exclude_set = set(FASHION_EXCLUDE)
+
         for item in analyses:
             idx = item.get("index", 0) - 1
             cat = item.get("category", "제외")
@@ -783,6 +789,19 @@ JSON 배열로만 응답:
                 article["sentiment"] = item.get("sentiment", "중립")
                 article["summary"] = item.get("summary", "")
                 article["tier_score"] = get_media_tier(article["source"])
+
+                # ── 자사 키워드 후검증 ──
+                # AI가 경쟁사/업계로 분류했지만 자사 키워드가 제목·설명에 있으면 자사언급으로 재분류
+                if cat in ("경쟁사메이저", "경쟁사인디", "업계"):
+                    text_to_check = (article["title"] + " " + article.get("description", "")).lower()
+                    # 패션 미샤(MICHAA) 제외
+                    has_fashion = any(fw in text_to_check for fw in fashion_exclude_set)
+                    has_company_kw = any(kw.lower() in text_to_check for kw in company_kw_check)
+                    if has_company_kw and not has_fashion:
+                        old_cat = cat
+                        cat = "자사언급"
+                        print(f"[후검증] '{article['title'][:40]}' : {old_cat} → 자사언급 (자사 키워드 발견)")
+
                 cat_result[cat].append(article)
         return cat_result
     except Exception as e:
