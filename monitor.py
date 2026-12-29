@@ -135,32 +135,47 @@ def get_media_tier(source_name: str) -> int:
 # 1단계: 수집
 # ═══════════════════════════════════════════
 
-def collect_naver_api(keyword: str, display: int = 100) -> list[dict]:
+def collect_naver_api(keyword: str, display: int = 20, pages: int = 1) -> list[dict]:
+    """네이버 뉴스 검색 API 호출.
+    - display: 한 페이지당 결과 수 (최대 20, 2027-01-25 변경)
+    - pages: 페이징 횟수 (1=20건, 5=100건). start 최대 181이므로 최대 9페이지.
+    """
     if not NAVER_CLIENT_ID:
         return []
     encoded = urllib.parse.quote(keyword)
-    url = f"https://naverapihub.apigw.ntruss.com/search/v1/news?query={encoded}&display={display}&sort=date"
-    req = urllib.request.Request(url)
-    req.add_header("X-NCP-APIGW-API-KEY-ID", NAVER_CLIENT_ID)
-    req.add_header("X-NCP-APIGW-API-KEY", NAVER_CLIENT_SECRET)
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-        articles = []
-        for item in data.get("items", []):
-            title = _strip_html(item.get("title", ""))
-            link = item.get("originallink", "") or item.get("link", "")
-            desc = _strip_html(item.get("description", ""))
-            pub_date = item.get("pubDate", "")
-            articles.append({
-                "title": title, "link": link, "description": desc,
-                "pub_date": pub_date, "source": _extract_media_name(link),
-                "search_keyword": keyword,
-            })
-        return articles
-    except Exception as e:
-        print(f"[수집] 네이버 API 오류 ({keyword}): {e}")
-        return []
+    articles = []
+    for page in range(pages):
+        start = page * display + 1  # 1, 21, 41, ...
+        if start > 181:
+            break
+        url = (f"https://naverapihub.apigw.ntruss.com/search/v1/news"
+               f"?query={encoded}&display={display}&start={start}")
+        req = urllib.request.Request(url)
+        req.add_header("X-NCP-APIGW-API-KEY-ID", NAVER_CLIENT_ID)
+        req.add_header("X-NCP-APIGW-API-KEY", NAVER_CLIENT_SECRET)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            items = data.get("items", [])
+            for item in items:
+                title = _strip_html(item.get("title", ""))
+                link = item.get("originallink", "") or item.get("link", "")
+                desc = _strip_html(item.get("description", ""))
+                pub_date = item.get("pubDate", "")
+                articles.append({
+                    "title": title, "link": link, "description": desc,
+                    "pub_date": pub_date, "source": _extract_media_name(link),
+                    "search_keyword": keyword,
+                })
+            # 결과가 display보다 적으면 더 이상 페이지 없음
+            if len(items) < display:
+                break
+            if pages > 1:
+                time.sleep(0.1)  # 페이징 간 간격
+        except Exception as e:
+            print(f"[수집] 네이버 API 오류 ({keyword}, page={page+1}): {e}")
+            break
+    return articles
 
 
 
@@ -573,11 +588,15 @@ def collect_all() -> list[dict]:
     # 1차: 네이버 API로 전체 키워드 수집 (메인)
     collect_start = time.time()
 
+    # 자사 키워드는 5페이지(최대 100건), 나머지는 1페이지(20건)
+    PAGES_BY_GROUP = {"자사": 5, "메이저경쟁사": 1, "인디경쟁사": 1, "업계": 1}
+
     for group_name, keywords in keyword_groups:
         group_count = 0
         group_start = time.time()
+        pages = PAGES_BY_GROUP.get(group_name, 1)
         for idx, kw in enumerate(keywords):
-            naver = collect_naver_api(kw)
+            naver = collect_naver_api(kw, pages=pages)
             all_articles.extend(naver)
             group_count += len(naver)
             if (idx + 1) % 10 == 0:
